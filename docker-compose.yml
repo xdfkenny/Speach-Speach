@@ -1,0 +1,25 @@
+services:
+  moshi:
+    build: .
+    image: speach-speach-moshi
+    container_name: speach-speach
+    restart: unless-stopped
+    ports:
+      - "8998:8998"
+    volumes:
+      - moshi-models:/models   # persists the ~8 GB model download
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    # Default model is moshiko-q8 (~8 GB VRAM). For the full-precision
+    # moshika-bf16 on a 24 GB+ card, override:
+    #   command: >-
+    #     python -m moshi.server --host 0.0.0.0 --port 8998 --device cuda
+    #     --hf-repo kyutai/moshika-pytorch-bf16
+
+volumes:
+  moshi-models:
