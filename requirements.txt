@@ -1,0 +1,14 @@
+# Kyutai Moshi — real-time speech-to-speech (7B, multilingual, ~200 ms latency)
+# Brings its own stack: torch, sounddevice, sphn (opus streaming),
+# huggingface-hub, aiohttp, sentencepiece, einops, safetensors.
+#
+# NOTE (this machine): moshi pins numpy<2.3, which has no wheel for Python 3.14 —
+# a 3.14 install attempts a source build and fails. Use Python 3.10–3.12 for the
+# host mic-client venv:
+#   C:\Users\xdfke\AppData\Local\Programs\Python\Python310\python.exe -m venv .venv
+#   .venv\Scripts\pip install -r requirements.txt
+# (GPU inference runs in Docker, see Dockerfile / docker-compose.yml.)
+moshi>=0.2.13
+
+# Optional, Apple Silicon: MLX backend instead of PyTorch
+# moshi_mlx
