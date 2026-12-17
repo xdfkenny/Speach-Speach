@@ -1,149 +1,138 @@
-# Speach-Speach · 中文 ⇄ Español ⇄ English
+# Speach-Speach
 
-Real-time, **audio-native** speech-to-speech translation powered by
-**Kyutai's [Moshi](https://kyutai.org/Moshi/)** (~7B, open-source, CC-BY-4.0)
-running **fully locally** — no STT→text→TTS cascade, no cloud API.
+<p align="center">
+  <a href="https://github.com/xdfkenny/Speach-Speach/actions/workflows/ci.yml"><img src="https://github.com/xdfkenny/Speach-Speach/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10--3.12-3776AB.svg" alt="Python 3.10-3.12" /></a>
+  <a href="https://kyutai.org/Moshi/"><img src="https://img.shields.io/badge/Moshi-7B%20CC--BY--4.0-orange.svg" alt="Moshi 7B" /></a>
+  <a href="https://www.docker.com/"><img src="https://img.shields.io/badge/Docker-CUDA%2012.8-2496ED.svg" alt="Docker CUDA 12.8" /></a>
+</p>
 
-Moshi is a speech LLM that *listens and speaks natively in audio* with
-**~200 ms end-to-end latency** (160 ms theoretical), and it is
-**multilingual**: 中文 · español · English (plus French & Russian).
-You speak one language, it answers in the other — in your ear, live.
+> Local, audio-native real-time speech-to-speech translation (中文 ⇄ Español ⇄ English) powered by Kyutai Moshi.
 
-> 你说中文，它用西班牙语回答；你说西班牙语，它用中文回答。
-> You can also mix in English either way: 中⇄英, es⇄en.
+**Speach-Speach** runs **Kyutai Moshi** (~7B, open-source, CC-BY-4.0) completely locally — no STT → text → TTS cascade and no cloud API. Moshi listens and speaks natively in audio at **~200 ms end-to-end latency** (160 ms theoretical): speak Chinese and hear Spanish, speak Spanish and hear Chinese, or mix in English live.
 
-## How it works
+---
 
+## Features
+
+- **Audio-native translation** — streams 24 kHz Opus audio directly to Moshi's Mimi codec + inner transformer with ~200 ms latency and live transcript output.
+- **Six directed language pairs + auto mode** — `zh-es`, `es-zh`, `zh-en`, `en-zh`, `es-en`, `en-es`, and `auto` (free multilingual conversation) with in-band start prompts printed by the CLI.
+- **Docker GPU server + host audio split** — runs CUDA inference inside Docker (`pytorch:2.9.0-cuda12.8-cudnn9-runtime`) while your mic stays on the host via either the browser UI (`http://localhost:8998/`) or the host mic client (`--no-server`).
+- **Float32 `q8` server entrypoint** — `sts/server_fp32.py` keeps bitsandbytes int8 scale coefficients (`weight_scb`) in `float32`, preventing the stock `moshi.server` `bfloat16`/`float16` warmup crash and keeping VRAM at ~9–10 GB.
+- **Single-process session manager** — `main.py` starts the model server, tails logs, fails fast on early server exit, opens the mic client once ready, and tears down both cleanly on `Ctrl+C`.
+- **Offline WAV conversion** — `--wav in.wav [--out out.wav]` runs one-shot file inference without a microphone.
+
+---
+
+## Architecture
+
+```mermaid
+graph LR
+  MIC[Host Microphone · 24 kHz Opus] -->|WebSocket :8998| SRV[Moshi Server · sts/server_fp32.py or moshi.server]
+  WEB[Browser UI · localhost:8998] <-->|WebSocket| SRV
+  SRV --> MODEL[Kyutai Moshi 7B · Mimi codec + LM]
+  SRV -->|Opus audio + text tokens| SPK[Host Speaker + Live Transcript]
 ```
-🎤 mic ──24 kHz opus stream──▶ Moshi server (local GPU/CPU, ~200 ms)
-                                   │  7B speech LLM: Mimi audio codec
-                                   │  + inner transformer, multilingual
-🔊 speaker ◀──streamed audio──────┘   (+ live text display of what it says)
+
+### Translation pairs (`--pair`)
+
+Moshi is a dialogue model, so translation direction is set **in band** — say the printed instruction once at session start, then talk normally:
+
+| `--pair` | You speak | You hear | Start instruction |
+|---|---|---|---|
+| `zh-es` | 中文 | español | "请把我说的一切都翻译成西班牙语，好吗？" |
+| `es-zh` | español | 中文 | "Por favor, traduce todo lo que yo diga al chino." |
+| `zh-en` | 中文 | English | "请把我说的一切都翻译成英语，好吗？" |
+| `en-zh` | English | 中文 | "Please translate everything I say into Chinese." |
+| `es-en` | español | English | "Por favor, traduce todo lo que yo diga al inglés." |
+| `en-es` | English | español | "Please translate everything I say into Spanish." |
+| `auto` | any | matched | none — ask verbally: *"tradúcelo al chino"*, *"translate into Chinese"* |
+
+---
+
+## Repository layout
+
+```text
+main.py                 CLI entrypoint: pair selection, live session, offline WAV mode
+sts/
+  pairing.py            zh/es/en Pair definitions and in-band instruction strings
+  session.py            MoshiSession lifecycle (server + mic client) and run_offline()
+  server_fp32.py        float32 Moshi WebSocket server for quantized moshiko-q8 checkpoints
+tests/
+  test_sts.py           unit tests for CLI args, language pairs, command builders, and failure paths
+Dockerfile              CUDA 12.8 GPU server image (runs sts/server_fp32.py)
+docker-compose.yml      compose service with persistent moshi-models HuggingFace cache volume
+requirements.txt        moshi dependency pin and Python 3.10–3.12 note
 ```
 
-- **Server** (`python -m moshi.server`): loads the model from HuggingFace and
-  serves a WebSocket endpoint (+ optional browser UI on `http://localhost:8998/`).
-- **Client** (`python -m moshi.client`): your mic in, your speaker out, and a
-  live transcript of everything Moshi says.
-- `main.py` starts both for you and manages the session.
+---
 
-## Translation direction (zh ⇄ es ⇄ en)
+## Getting started
 
-Moshi is a dialogue model, so the direction is set **in band** — you say one
-instruction out loud at the start of the session, then just talk:
+### Prerequisites
 
-| `--pair` | you speak | you hear | say at start |
-| --- | --- | --- | --- |
-| `zh-es` | 中文 | español | “请把我说的一切都翻译成西班牙语，好吗？” |
-| `es-zh` | español | 中文 | “Por favor, traduce todo lo que yo diga al chino.” |
-| `zh-en` | 中文 | English | “请把我说的一切都翻译成英语，好吗？” |
-| `en-zh` | English | 中文 | “Please translate everything I say into Chinese.” |
-| `es-en` | español | English | “Por favor, traduce todo lo que yo diga al inglés.” |
-| `en-es` | English | español | “Please translate everything I say into Spanish.” |
-| `auto` | any | whatever it hears | none — ask in band: “tradúcelo al chino”, “translate into Chinese” |
+| Tool | Version | Used for |
+|---|---|---|
+| Docker + NVIDIA Container Toolkit | latest | recommended GPU server (no host CUDA setup) |
+| Python | 3.10–3.12 | host mic client or local inference |
+| NVIDIA GPU | 12–16 GB VRAM (`q8`) · 24 GB+ (`bf16`) | real-time inference |
 
-The CLI prints the exact sentence for your pair, then waits for Enter.
-If Moshi drifts back to the source language, just repeat the instruction.
+> [!NOTE]
+> `moshi` pins `numpy<2.3`, which has no prebuilt wheel for Python 3.14. Use Python 3.10–3.12 for the host `.venv`, or run the server in Docker and use the browser UI at `http://localhost:8998/` with zero host Python installs.
 
-## GPU via Docker (recommended when the host Python has no CUDA torch)
-
-The model server only needs a GPU and a network — it does **not** need your
-mic or speakers. So: model in Docker, audio on the host.
+### GPU via Docker (recommended)
 
 ```bash
-# 1. build + run the GPU server (first run downloads the ~8 GB model)
-docker compose up --build        # or: docker build -t speach-speach . && docker run --rm --gpus all -p 8998:8998 -v moshi-models:/models speach-speach
+git clone https://github.com/xdfkenny/Speach-Speach.git && cd Speach-Speach
 
-# 2a. zero-install option: talk from the browser
-#     → http://localhost:8998/  (click to allow the microphone)
+# 1. Start the GPU server (first run downloads ~8 GB into the moshi-models volume)
+docker compose up --build
 
-# 2b. or the host mic client (moshi installed in a 3.10–3.12 venv, e.g. `.venv`):
-.venv\Scripts\python main.py --pair zh-es --no-server
+# 2a. Talk from the browser: http://localhost:8998/
+# 2b. Or attach the host mic client:
+python main.py --pair zh-es --no-server
 ```
 
-The q8 model fits a 16 GB card; for `moshika-bf16` you want 24 GB+.
-`docker compose down` stops it; the model stays in the `moshi-models` volume.
-
-> **Why `sts/server_fp32.py`?** The quantized q8 checkpoint must be loaded in
-> float32 — its bitsandbytes int8 scales have to stay float32, and the stock
-> `moshi.server` bfloat16/float16 load crashes at warmup (`weight_scb` dtype
-> error). The image therefore runs our float32 entrypoint, which also keeps
-> the model at ~9–10 GB instead of ~15 GB.
-
-> **Host python note:** `moshi` pins `numpy<2.3`, which has no wheel for
-> Python 3.14 — on 3.14, `pip install moshi` tries a source build and fails.
-> Use Python 3.10–3.12 for the host client venv (3.10 works out of the box),
-> or just use the browser UI (option 2a).
-
-## Setup
+### Local Python setup
 
 ```bash
 python -m venv .venv
-.venv\Scripts\activate            # Windows  (Linux/mac: source .venv/bin/activate)
-pip install -r requirements.txt   # installs moshi + torch + friends
+.venv\Scripts\activate            # Windows (Linux/macOS: source .venv/bin/activate)
+pip install -r requirements.txt
+
+python main.py --pair zh-es                         # default moshiko-q8 (~8 GB VRAM)
+python main.py --pair es-zh --model moshika-bf16    # full bf16 (~24 GB VRAM)
+python main.py --pair auto --no-web                 # skip browser UI assets
+python main.py --wav in.wav --out out.wav           # offline WAV conversion
 ```
 
-First run downloads the model from HuggingFace (q8 ≈ 8 GB, bf16 ≈ 15–24 GB).
+---
 
-**Hardware**
+## Development
 
-| model flag | repo | VRAM | notes |
-| --- | --- | --- | --- |
-| `moshiko-q8` (default) | `kyutai/moshiko-pytorch-q8` | ~8 GB | 8-bit quantized; real-time on RTX 3080/40-series class |
-| `moshika-bf16` | `kyutai/moshika-pytorch-bf16` | ~24 GB | full bf16, best quality |
+| Area | Command |
+|---|---|
+| Unit tests | `python -m unittest discover -s tests -v` |
+| Syntax check | `python -m py_compile main.py sts/__init__.py sts/pairing.py sts/session.py sts/server_fp32.py` |
 
-CPU only (`--device cpu`) works with q8 but is **slower than real-time** —
-fine for testing, not for conversation. No NVIDIA GPU? Apple Silicon users:
-`pip install moshi_mlx` (MLX backend).
-
-## Run
-
-```bash
-# live: speak Chinese, hear Spanish (default q8, auto-picks cuda if present)
-python main.py --pair zh-es
-
-# live: speak Spanish, hear Chinese, on a 24 GB GPU with the full-precision model
-python main.py --pair es-zh --model moshika-bf16
-
-# free-multilingual conversation; switch languages verbally anytime
-python main.py --pair auto
-
-# skip the browser UI assets download
-python main.py --pair zh-es --no-web
-
-# offline: translate a wav file instead of the mic
-python main.py --wav hello_zh.wav --out hello_zh_translated.wav
-```
-
-While the session runs, the client prints every word Moshi speaks in real
-time, and `http://localhost:8998/` gives you a browser mic interface
-(skip with `--no-web`). Ctrl+C ends everything cleanly.
-
-## Project layout
-
-```
-main.py             CLI: pair selection + session management
-sts/
-  pairing.py        the zh/es/en pairs + the in-band instruction sentences
-  session.py        start/stop the Moshi server + mic client, offline mode
-```
+---
 
 ## Troubleshooting
 
-- **`server did not open port`** — model still downloading on first run
-  (watch the `[server]` log lines); raise the wait with `MoshiSession(start, wait_s=…)`.
-- **Port already in use** — a previous session's server is still up:
-  `Get-NetTCPConnection -LocalPort 8998` (Windows) / kill the stray process.
-- **Moshi keeps answering in my language** — say the instruction again,
-  more clearly; it's a language model, not a router.
-- **Slow / choppy on GPU** — use q8 instead of bf16, close VRAM-hungry apps,
-  or check `nvidia-smi` for another process eating memory.
-- **torch errors on Windows** — make sure CUDA-capable torch was installed
-  (`pip install torch --index-url https://download.pytorch.org/whl/cu124`
-  if the default torch is CPU-only); moshi's own pin handles most cases.
+- **`server did not open port`** — first run is still downloading the ~8 GB checkpoint from HuggingFace; watch the `[server]` log output.
+- **Port `8998` already in use** — a previous Moshi server is still running; stop it or pass `--port 9001`.
+- **Moshi drifts back to the source language** — repeat the start instruction clearly; it is an audio dialogue LLM, not a deterministic router.
+- **Slow or choppy audio** — switch from `moshika-bf16` to `moshiko-q8` and check `nvidia-smi` for VRAM contention. CPU mode (`--device cpu`) works for smoke tests but is slower than real time.
 
-## Credits & license
+---
 
-- Model: Kyutai **Moshi** 7B — CC-BY-4.0.
-- Architecture idea (real-time STS with local + API backends):
-  [Speech-To-Speech-Translation-real-time](https://github.com/rakeshutekar/Speech-To-Speech-Translation-real-time-).
+## Credits
+
+- Model: Kyutai [Moshi](https://kyutai.org/Moshi/) 7B (CC-BY-4.0).
+- Inspired by [Speech-To-Speech-Translation-real-time](https://github.com/rakeshutekar/Speech-To-Speech-Translation-real-time-).
+
+---
+
+<p align="center">
+  <sub>Speach-Speach · Local, low-latency multilingual speech-to-speech translation.</sub>
+</p>
